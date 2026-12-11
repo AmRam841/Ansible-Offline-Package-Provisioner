@@ -1,0 +1,28 @@
+---
+# Requested packages. Can be a list or a comma-separated string.
+offline_packages: []
+
+# reuse: reuse a completed local bundle when its cache key matches.
+# refresh: discard the matching bundle and download it again.
+offline_cache_mode: reuse
+offline_cache_schema_version: 1
+offline_cache_dir: "{{ (role_path | dirname | dirname) }}/data/offline-package-cache"
+
+# Set to docker, podman, or auto. The container engine must run on the Ansible
+# control node and must be able to pull the matching downloader image.
+offline_container_engine: auto
+
+# This first version intentionally supports common x86_64 and ARM64 targets.
+offline_container_architectures:
+  x86_64: amd64
+  aarch64: arm64
+
+offline_container_images:
+  Debian: "debian:{{ ansible_distribution_major_version }}-slim"
+  Ubuntu: "ubuntu:{{ ansible_distribution_version }}"
+  Rocky: "rockylinux/rockylinux:{{ ansible_distribution_version }}"
+  AlmaLinux: "almalinux:{{ ansible_distribution_version }}"
+
+offline_remote_package_dir: /var/tmp/ansible-offline-packages
+offline_cleanup_remote_packages: false
+offline_no_recommends: true

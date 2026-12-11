@@ -1,0 +1,67 @@
+---
+- name: Remove stale package staging directory from previous runs
+  ansible.builtin.file:
+    path: "{{ offline_remote_package_dir }}"
+    state: absent
+
+- name: Transfer and install packages when the bundle is non-empty
+  when: _offline_local_packages.matched | int > 0
+  block:
+    - name: Create package staging directory on target
+      ansible.builtin.file:
+        path: "{{ offline_remote_package_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy package files from controller to target
+      ansible.builtin.copy:
+        src: "{{ _offline_packages_dir }}/"
+        dest: "{{ offline_remote_package_dir }}/"
+        mode: "0644"
+
+    - name: Find transferred DEB or RPM files
+      ansible.builtin.find:
+        paths: "{{ offline_remote_package_dir }}"
+        patterns: "{{ '*.deb' if ansible_pkg_mgr == 'apt' else '*.rpm' }}"
+        file_type: file
+        recurse: false
+      register: _offline_remote_packages
+
+    - name: Verify package files arrived on the target
+      ansible.builtin.assert:
+        that:
+          - _offline_remote_packages.matched | int > 0
+        fail_msg: "No package files were found on the target after transfer."
+
+    - name: Install local DEB files without downloading anything
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['apt-get', '--no-download', 'install', '--yes'] +
+            (_offline_remote_packages.files | map(attribute='path') | list)
+          }}
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: ansible_pkg_mgr == 'apt'
+
+    - name: Install local RPM files without enabling repositories
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['dnf', '--disablerepo=*', '--setopt=install_weak_deps=False', 'install', '--assumeyes'] +
+            (_offline_remote_packages.files | map(attribute='path') | list)
+          }}
+      when: ansible_pkg_mgr == 'dnf'
+
+    - name: Remove remote package staging directory after successful installation
+      ansible.builtin.file:
+        path: "{{ offline_remote_package_dir }}"
+        state: absent
+      when: offline_cleanup_remote_packages | bool
+
+- name: Report that all requested APT packages are already installed
+  ansible.builtin.debug:
+    msg: "No DEB files were needed; requested packages are already installed according to the target dpkg database."
+  when:
+    - ansible_pkg_mgr == 'apt'
+    - _offline_local_packages.matched | int == 0

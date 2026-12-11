@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: package_installer_for_offline_machines
+  author: infra-automation
+  description: Download APT or DNF packages with dependencies on the control node, transfer, and install offline.
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions: [bookworm, bullseye]
+    - name: Ubuntu
+      versions: [jammy, noble]
+    - name: EL
+      versions: ['8', '9']
+dependencies: []

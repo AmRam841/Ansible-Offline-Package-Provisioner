@@ -1,0 +1,15 @@
+---
+- name: Download packages on the controller and install them on offline targets
+  hosts: offline_targets
+  become: true
+  gather_facts: true
+  serial: 1
+
+  vars_prompt:
+    - name: offline_packages
+      prompt: "Package names, comma-separated (for example: curl,wget,vim)"
+      private: false
+      default: "curl,wget"
+
+  roles:
+    - package_installer_for_offline_machines

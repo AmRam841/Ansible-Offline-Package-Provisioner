@@ -1,0 +1,19 @@
+---
+- name: Download RPM packages and their complete dependency set
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [
+          _offline_engine, 'run', '--rm',
+          '--platform', _offline_container_platform,
+          '-v', _offline_bundle_dir ~ ':/work',
+          _offline_container_image,
+          'bash', '-euc',
+          'dnf -y install dnf-plugins-core && dnf --setopt=install_weak_deps=False download --resolve --alldeps --downloaddir=/work/packages "$@"',
+          '--'
+        ] + _offline_requested_packages
+      }}
+  delegate_to: localhost
+  become: false
+  register: _offline_dnf_download
+  changed_when: true

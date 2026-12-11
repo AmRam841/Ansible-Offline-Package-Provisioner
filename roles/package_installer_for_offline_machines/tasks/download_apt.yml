@@ -1,0 +1,19 @@
+---
+- name: Download APT packages using target package state
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [
+          _offline_engine, 'run', '--rm',
+          '--platform', _offline_container_platform,
+          '-v', _offline_bundle_dir ~ ':/work',
+          _offline_container_image,
+          'bash', '-euc',
+          'mkdir -p /work/packages/partial && apt-get update && apt-get -o Dir::State::status=/work/target-dpkg-status -o Dir::Cache::archives=/work/packages install --download-only --yes ' ~ ("--no-install-recommends " if offline_no_recommends else "") ~ '"$@"',
+          '--'
+        ] + _offline_requested_packages
+      }}
+  delegate_to: localhost
+  become: false
+  register: _offline_apt_download
+  changed_when: true

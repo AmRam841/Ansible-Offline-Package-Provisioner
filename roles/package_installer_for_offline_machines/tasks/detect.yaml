@@ -1,0 +1,13 @@
+---
+- name: Detect operating system
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Display operating system information
+      ansible.builtin.debug:
+        msg:
+          - "Distribution: {{ ansible_distribution }}"
+          - "Version: {{ ansible_distribution_version }}"
+          - "Architecture: {{ ansible_architecture }}"
+          - "Package manager: {{ ansible_pkg_mgr }}"

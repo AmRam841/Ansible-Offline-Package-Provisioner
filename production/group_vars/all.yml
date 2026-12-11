@@ -1,0 +1,9 @@
+ansible_user: ansible
+ansible_become: true
+#docker packages:
+# - docker.io
+#
+#
+#
+#
+#

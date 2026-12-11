@@ -1,0 +1,67 @@
+#lets look at this
+- name: Configure Docker official APT repository
+  # i may need to change this , i dont prepration to install everytime
+  hosts: all
+  become: true
+  gather_facts: true
+  # Define Vars
+  vars:
+    docker_apt_repository: "https://download.docker.com/linux/ubuntu"
+    docker_apt_key_url: "https://download.docker.com/linux/ubuntu/gpg"
+    docker_apt_key_path: /etc/apt/keyrings/docker.asc
+    docker_apt_keyring_dir: /etc/apt/keyrings
+
+  tasks:
+    - name: Validate supported operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+          - ansible_architecture in ["x86_64", "aarch64"]
+        fail_msg: >-
+          This playbook supports Ubuntu on x86_64 and aarch64 systems only.
+
+    - name: Install repository prerequisites
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create APT keyring directory
+      ansible.builtin.file:
+        path: "{{ docker_apt_keyring_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download Docker official GPG key
+      ansible.builtin.get_url:
+        url: "{{ docker_apt_key_url }}"
+        dest: "{{ docker_apt_key_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Configure Docker APT repository
+      ansible.builtin.deb822_repository:
+        name: docker
+        types:
+          - deb
+        uris:
+          - "{{ docker_apt_repository }}"
+        suites:
+          - "{{ ansible_distribution_release }}"
+        components:
+          - stable
+        architectures:
+          - "{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}"
+        signed_by: "{{ docker_apt_key_path }}"
+        state: present
+      register: docker_repository
+
+    - name: Update APT cache after repository changes
+      ansible.builtin.apt:
+        update_cache: true
+      when: docker_repository.changed

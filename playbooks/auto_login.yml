@@ -1,0 +1,8 @@
+- name: Execute Auto_login sh
+  hosts: Auto_login
+  become: true
+
+  tasks:
+    - name: run the auto Auto_login script
+      ansible.builtin.script:
+        cmd: scripts/auto_login.sh

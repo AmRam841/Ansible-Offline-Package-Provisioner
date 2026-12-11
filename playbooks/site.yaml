@@ -1,0 +1,9 @@
+- name: prepration
+  hosts: docker
+  become: true
+
+  roles:
+    - docker_installation
+    - upgrade_and_update
+    - auto_login
+    - pac

@@ -1,0 +1,237 @@
+---
+- name: Normalize requested package list
+  ansible.builtin.set_fact:
+    _offline_requested_packages: >-
+      {{
+        (offline_packages.split(',') if offline_packages is string else offline_packages)
+        | map('trim')
+        | reject('equalto', '')
+        | unique
+        | list
+      }}
+
+- name: Validate requested packages and cache policy
+  ansible.builtin.assert:
+    that:
+      - _offline_requested_packages | length > 0
+      - _offline_requested_packages | reject('match', '^[A-Za-z0-9][A-Za-z0-9+:.@_=/-]*$') | list | length == 0
+      - offline_cache_mode in ['reuse', 'refresh']
+    fail_msg: >-
+      Supply one or more valid package names and set offline_cache_mode to
+      either 'reuse' or 'refresh'.
+
+- name: Validate supported target operating system
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ansible_pkg_mgr == 'apt' and ansible_distribution in ['Debian', 'Ubuntu']) or
+        (ansible_pkg_mgr == 'dnf' and ansible_distribution in ['Rocky', 'AlmaLinux']
+         and ansible_distribution_major_version in ['8', '9'])
+      - ansible_architecture in offline_container_architectures
+    fail_msg: >-
+      Unsupported target {{ ansible_distribution }} {{ ansible_distribution_version }}
+      (package manager={{ ansible_pkg_mgr }}, architecture={{ ansible_architecture }}).
+      Supported targets: Debian/Ubuntu with APT; Rocky/AlmaLinux 8 or 9 with DNF;
+      x86_64 or aarch64.
+
+- name: Set downloader image and container platform
+  ansible.builtin.set_fact:
+    _offline_container_image: "{{ offline_container_images[ansible_distribution] }}"
+    _offline_container_platform: "linux/{{ offline_container_architectures[ansible_architecture] }}"
+
+- name: Detect Docker or Podman on the control node
+  ansible.builtin.shell: |
+    command -v docker || command -v podman
+  args:
+    executable: /bin/sh
+  register: _offline_engine_probe
+  changed_when: false
+  failed_when: false
+  delegate_to: localhost
+  become: false
+  when: offline_container_engine == 'auto'
+
+- name: Verify that an automatic container engine was found
+  ansible.builtin.assert:
+    that:
+      - _offline_engine_probe.rc == 0
+    fail_msg: >-
+      No Docker or Podman executable was found on the control node.
+      Install one, or set offline_container_engine to docker or podman.
+  when: offline_container_engine == 'auto'
+
+- name: Select container engine
+  ansible.builtin.set_fact:
+    _offline_engine: >-
+      {{ (_offline_engine_probe.stdout | trim | basename)
+         if offline_container_engine == 'auto' else offline_container_engine }}
+
+- name: Verify container engine is usable by the Ansible control user
+  ansible.builtin.command:
+    argv:
+      - "{{ _offline_engine }}"
+      - version
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Read target package database for accurate APT dependency resolution
+  ansible.builtin.slurp:
+    src: /var/lib/dpkg/status
+  register: _offline_dpkg_status
+  when: ansible_pkg_mgr == 'apt'
+
+- name: Calculate cache identity
+  ansible.builtin.set_fact:
+    _offline_target_state_fingerprint: >-
+      {{ (_offline_dpkg_status.content | hash('sha256'))
+         if ansible_pkg_mgr == 'apt' else 'rpm-all-dependencies' }}
+    _offline_platform_key: "{{ ansible_distribution | lower }}-{{ ansible_distribution_version | regex_replace('[^A-Za-z0-9._-]', '_') }}-{{ ansible_architecture }}"
+
+- name: Calculate package cache key
+  ansible.builtin.set_fact:
+    _offline_cache_key: >-
+      {{
+        ([offline_cache_schema_version | string,
+          _offline_platform_key,
+          _offline_container_image,
+          (_offline_requested_packages | sort | join(',')),
+          _offline_target_state_fingerprint,
+          offline_no_recommends | string] | join('|')) | hash('sha256')
+      }}
+
+- name: Define bundle path
+  ansible.builtin.set_fact:
+    _offline_bundle_dir: "{{ offline_cache_dir }}/{{ _offline_platform_key }}/{{ _offline_cache_key }}"
+
+- name: Define cache paths
+  ansible.builtin.set_fact:
+    _offline_packages_dir: "{{ _offline_bundle_dir }}/packages"
+    _offline_dpkg_status_path: "{{ _offline_bundle_dir }}/target-dpkg-status"
+    _offline_cache_marker_path: "{{ _offline_bundle_dir }}/complete.json"
+
+- name: Check whether a complete local bundle already exists
+  ansible.builtin.stat:
+    path: "{{ _offline_cache_marker_path }}"
+  register: _offline_cache_marker
+  delegate_to: localhost
+  become: false
+
+- name: Decide whether to use the cached bundle
+  ansible.builtin.set_fact:
+    _offline_cache_hit: "{{ _offline_cache_marker.stat.exists and offline_cache_mode == 'reuse' }}"
+
+- name: Remove incomplete or explicitly refreshed bundle
+  ansible.builtin.file:
+    path: "{{ _offline_bundle_dir }}"
+    state: absent
+  delegate_to: localhost
+  become: false
+  when: not _offline_cache_hit
+
+- name: Create local package staging directory
+  ansible.builtin.file:
+    path: "{{ _offline_packages_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  when: not _offline_cache_hit
+
+- name: Save target dpkg status database on the controller
+  ansible.builtin.copy:
+    content: "{{ _offline_dpkg_status.content | b64decode }}"
+    dest: "{{ _offline_dpkg_status_path }}"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+  when:
+    - not _offline_cache_hit
+    - ansible_pkg_mgr == 'apt'
+
+- name: Download packages using APT in a matching container
+  ansible.builtin.include_tasks: download_apt.yml
+  when:
+    - not _offline_cache_hit
+    - ansible_pkg_mgr == 'apt'
+
+- name: Download packages using DNF in a matching container
+  ansible.builtin.include_tasks: download_dnf.yml
+  when:
+    - not _offline_cache_hit
+    - ansible_pkg_mgr == 'dnf'
+
+- name: Find downloaded package files on the controller
+  ansible.builtin.find:
+    paths: "{{ _offline_packages_dir }}"
+    patterns: "{{ '*.deb' if ansible_pkg_mgr == 'apt' else '*.rpm' }}"
+    file_type: file
+    recurse: false
+  register: _offline_local_packages
+  delegate_to: localhost
+  become: false
+
+- name: Ensure the DNF downloader produced a package bundle
+  ansible.builtin.assert:
+    that:
+      - _offline_local_packages.matched | int > 0
+    fail_msg: >-
+      DNF completed without producing RPM files. Check the requested package names,
+      enabled repositories, and container image.
+  when: ansible_pkg_mgr == 'dnf'
+
+- name: Read cached manifest when reusing a bundle
+  ansible.builtin.slurp:
+    src: "{{ _offline_cache_marker_path }}"
+  register: _offline_cached_manifest_raw
+  delegate_to: localhost
+  become: false
+  when: _offline_cache_hit
+
+- name: Parse cached manifest
+  ansible.builtin.set_fact:
+    _offline_cached_manifest: "{{ _offline_cached_manifest_raw.content | b64decode | from_json }}"
+  when: _offline_cache_hit
+
+- name: Verify that cached package files are still present
+  ansible.builtin.assert:
+    that:
+      - >-
+        (_offline_cached_manifest.package_files | sort) ==
+        (_offline_local_packages.files | map(attribute='path') | map('basename') | list | sort)
+    fail_msg: >-
+      The cached manifest and package files do not match. Re-run with
+      -e offline_cache_mode=refresh to rebuild this bundle.
+  when: _offline_cache_hit
+
+- name: Write cache manifest after a successful download
+  ansible.builtin.copy:
+    dest: "{{ _offline_cache_marker_path }}"
+    mode: "0644"
+    content: >-
+      {{
+        {
+          'distribution': ansible_distribution,
+          'distribution_version': ansible_distribution_version,
+          'architecture': ansible_architecture,
+          'package_manager': ansible_pkg_mgr,
+          'requested_packages': _offline_requested_packages,
+          'package_files': (_offline_local_packages.files | map(attribute='path') | map('basename') | list)
+        } | to_nice_json
+      }}
+  delegate_to: localhost
+  become: false
+  when: not _offline_cache_hit
+
+- name: Transfer and install the package bundle
+  ansible.builtin.include_tasks: transfer_install.yml
+
+- name: Report package bundle result
+  ansible.builtin.debug:
+    msg:
+      - "Target: {{ inventory_hostname }}"
+      - "Platform: {{ ansible_distribution }} {{ ansible_distribution_version }} / {{ ansible_architecture }}"
+      - "Package manager: {{ ansible_pkg_mgr }}"
+      - "Cache: {{ 'hit' if _offline_cache_hit else 'downloaded/refreshed' }}"
+      - "Package files in bundle: {{ _offline_local_packages.matched }}"
+      - "Local bundle: {{ _offline_bundle_dir }}"
